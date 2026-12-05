@@ -1,0 +1,133 @@
+/*
+ * Shared game-page controls: fullscreen, sound and touch input.
+ * Linked from index.html and inlined/copied into the offline demo build.
+ */
+
+#game {
+  display: inline-block;
+  line-height: 0;
+  background: #000;
+}
+
+#game canvas {
+  border-color: #666;
+}
+
+#demo-help {
+  color: #aaa;
+  font-size: 14px;
+  margin: 0 0 8px;
+}
+
+#demo-controls {
+  margin: 8px 0 0;
+}
+
+/* Letterbox the 8:5 game canvas when #game enters fullscreen. */
+#game:fullscreen {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100vw;
+  height: 100vh;
+}
+
+#game:fullscreen canvas {
+  width: min(100vw, 160vh);
+  max-width: none;
+  max-height: 100vh;
+  height: auto;
+  border: 0;
+}
+
+/* On-screen controls: shown on touch/narrow screens, or via the toggle. */
+#touch-controls {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  width: min(960px, 100%);
+  margin: 12px 0 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+@media (pointer: coarse), (max-width: 700px) {
+  #touch-controls {
+    display: flex;
+  }
+}
+
+body.show-controls #touch-controls {
+  display: flex;
+}
+
+#game:fullscreen #touch-controls {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 2vh;
+  width: 100vw;
+  opacity: 0.85;
+}
+
+/* Virtual joystick: drag the knob to move and jump/duck. */
+.joystick {
+  position: relative;
+  width: 128px;
+  height: 128px;
+  border: 2px solid #555;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.45);
+  touch-action: none;
+}
+
+.joystick-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 48px;
+  height: 48px;
+  margin: -24px 0 0 -24px;
+  border: 1px solid #8c9;
+  border-radius: 50%;
+  background: #3a7;
+  pointer-events: none;
+}
+
+.touch-extra {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.touch {
+  min-width: 72px;
+  min-height: 48px;
+  padding: 4px 8px;
+  font-size: 14px;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.touch.active,
+.touch:active {
+  background: #3a7;
+  border-color: #8c9;
+}
+
+.touch.action {
+  min-width: 84px;
+  min-height: 72px;
+  border-radius: 50%;
+  font-size: 16px;
+}
+
+/* Enter/Escape navigate the game's own menus on a touch screen. */
+.touch.system {
+  min-width: 72px;
+  min-height: 40px;
+  border-radius: 8px;
+  font-size: 14px;
+}

@@ -1,0 +1,78 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  background: #111;
+  color: #eee;
+}
+
+main {
+  padding: 24px;
+  text-align: center;
+}
+
+h1 {
+  font-size: 20px;
+  margin: 0 0 12px;
+}
+
+h1 small {
+  font-weight: 400;
+  color: #888;
+}
+
+canvas {
+  width: 960px;
+  max-width: 100%;
+  height: auto;
+  image-rendering: pixelated;
+  border: 2px solid #444;
+  background: #000;
+}
+
+.section-label {
+  margin: 0;
+  color: #888;
+  font-size: 14px;
+}
+
+.toolbar {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  flex-wrap: wrap;
+  margin: 8px 0 16px;
+}
+
+button {
+  background: #222;
+  color: #eee;
+  border: 1px solid #555;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+button.active {
+  background: #3a7;
+  border-color: #8c9;
+}
+
+#debug button:not(:disabled) {
+  border-color: #a86;
+}
+
+#debug button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+#status {
+  color: #aaa;
+  font-size: 14px;
+}
