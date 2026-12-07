@@ -8,8 +8,13 @@
  * flipped:
  * frame 0 normal, 1 vertical flip, 2 both, 3 horizontal flip. Mode 0 has no
  * original gravity branch because Pekka cannot normally throw; the browser's
- * chainsaw-pickup override uses acceleration-only gravity (+1 per step) with
- * no tile collision, matching the observed weapon behaviour.
+ * chainsaw-pickup override maps to the original chainsaw byte (0x09FE = 1),
+ * giving it acceleration-only gravity (+1 per step) with no tile collision.
+ *
+ * All mode checks below use DS:0x09FE (MODE_GAMEPLAY_NUMBERS), not the
+ * sprite-sheet index in MODE_NUMBERS: the two differ by one for transformed
+ * modes. The mapping is 1 chainsaw +1, 2 tebi +2, 3 turtle bounce, 4 agent
+ * straight, 5 buble random vertical (0x51CE-0x52CE).
  */
 const PROJECTILE_SLOTS = 11;
 const PROJECTILE_STRIDE = 11;
@@ -43,8 +48,9 @@ function spawnProjectile(projectiles, player) {
     slot.y = player.y;
     slot.frame = 0;
     slot.age = 0;
-    if (ns_game_physics_MODE_NUMBERS[player.mode] === 4) {
-        // Buble mode throws in the facing direction with a random speed 30..69.
+    if (MODE_GAMEPLAY_NUMBERS[player.mode] === 4) {
+        // 0x4493: agent mode (0x09FE = 4) throws in the facing direction with a
+        // random speed 30..69 instead of inheriting Pekka's velocity.
         const speed = randomBelow(40) + 30;
         slot.vx = player.facing === 0 ? -speed : speed;
         slot.yOffset = 0;
@@ -52,24 +58,24 @@ function spawnProjectile(projectiles, player) {
     else {
         slot.vx = player.vx + (player.facing === 0 ? -3 : 3);
         // 0x4513-0x4534: the weapon starts eight pixels above Pekka except in
-        // buble mode, where the bubble starts at the player's own row.
-        slot.yOffset = ns_game_physics_MODE_NUMBERS[player.mode] < 4 ? -8 : 0;
+        // agent/buble mode (>= 4), where it starts at the player's own row.
+        slot.yOffset = MODE_GAMEPLAY_NUMBERS[player.mode] < 4 ? -8 : 0;
     }
     return true;
 }
 /**
  * Draw orientation from the source-coordinate arithmetic at 0x4F97-0x5198.
- * The frame is age/5, except buble mode which holds frame 0.
+ * The frame is age/5, except agent mode (0x09FE = 4) which holds frame 0.
  */
 function projectileDrawInfo(projectile, mode) {
-    const frame = ns_game_physics_MODE_NUMBERS[mode] === 4 ? 0 : projectile.frame;
+    const frame = MODE_GAMEPLAY_NUMBERS[mode] === 4 ? 0 : projectile.frame;
     return {
         frame,
         flipX: frame === 2 || frame === 3,
         flipY: frame === 1 || frame === 2,
     };
 }
-/** Agent-mode bounce from PKANA.EXE 0x51F6-0x526A; not used by the chainsaw. */
+/** Turtle-mode (0x09FE = 3) bounce from PKANA.EXE 0x51F6-0x526A. */
 function gravityBounce(projectile, level) {
     const col = Math.floor(projectile.x / ns_game_physics_TILE_SIZE);
     const row = Math.floor(projectile.y / ns_game_physics_TILE_SIZE);
@@ -85,40 +91,41 @@ function gravityBounce(projectile, level) {
  * the original marks the enemy dying and leaves the projectile alive.
  */
 function stepProjectiles(projectiles, player, objects, level, onEnemyHit = () => { }) {
-    const modeNumber = ns_game_physics_MODE_NUMBERS[player.mode];
+    // The F8 chainsaw override keeps the port in default mode but grants the
+    // original mode-1 weapon. Mode 0 cannot throw in the EXE, so a default-mode
+    // projectile is always the chainsaw and follows mode 1's gravity branch.
+    const gameplayMode = MODE_GAMEPLAY_NUMBERS[player.mode];
+    const modeNumber = gameplayMode === 0 ? 1 : gameplayMode;
     for (const projectile of projectiles) {
         if (!projectile.active)
             continue;
-        // 0x4F2C-0x4F70: age wraps after 0x12; frame is age/5.
+        // 0x4F2C-0x4F70: age wraps after 0x12; frame is age/5. Agent mode holds 0.
         projectile.age = projectile.age > PROJECTILE_AGE_WRAP ? 0 : projectile.age + 1;
         projectile.frame =
             modeNumber === 4 ? 0 : Math.floor(projectile.age / PROJECTILE_FRAME_DIVISOR);
         projectile.x += projectile.vx;
         projectile.y += projectile.yOffset;
+        // 0x51CE-0x52CE, indexed by DS:0x09FE (not the sprite-sheet index).
         switch (modeNumber) {
-            case 1:
+            case 1: // chainsaw: acceleration-only, no tile collision
                 projectile.yOffset++;
                 break;
-            case 2:
+            case 2: // tebi: faster acceleration-only fall
                 projectile.yOffset += 2;
                 break;
-            case 3:
+            case 3: // turtle: bounce off solid tiles, otherwise fall
                 gravityBounce(projectile, level);
                 break;
-            case 4:
+            case 4: // agent: straight horizontal flight
                 projectile.yOffset = 0;
                 break;
-            case 5:
+            case 5: // buble: random vertical drift, short range
                 projectile.yOffset = 20 - randomBelow(40);
                 if (Math.abs(projectile.x - player.x) > 100)
                     projectile.active = false;
                 break;
             default:
-                // The original never throws in mode 0, so 0x51CE-0x52CE has no explicit
-                // gravity branch for it. The chainsaw-pickup override lets default-mode
-                // Pekka throw: use the same acceleration-only +1 update as tebi mode,
-                // without sampling tiles, so the chainsaw passes through geometry.
-                projectile.yOffset++;
+                // Mode 0 has no original gravity branch; it cannot throw in the EXE.
                 break;
         }
         if (!projectile.active)

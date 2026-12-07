@@ -7,6 +7,8 @@ const VIEW_TILES_HIGH = 10;
 const ns_main_LEVEL_HEIGHT_TILES = 200;
 const SCREEN_WIDTH = VIEW_TILES_WIDE * 20;
 const SCREEN_HEIGHT = VIEW_TILES_HIGH * 20;
+/** Five save slots plus the CANCEL row (the original's slot 6). */
+const SLOT_OPTIONS = SAVE_SLOTS + 1;
 /** DS:0x09FE selects one of these 16-frame sheets for the player/work buffer. */
 const PLAYER_SPRITE_NAMES = {
     default: 'DEF',
@@ -33,6 +35,10 @@ const levelFiles = new Map();
 const levelDefs = new Map(LEVEL_DEFINITIONS.map((definition) => [definition.id, definition]));
 const levelButtons = new Map();
 const debugButtons = [];
+/** Debug presets: 1.0x matches the DOSBox pace, 2.0x is the old browser default. */
+const SPEED_OPTIONS = [0.75, 1, 1.75, 2];
+const speedButtons = new Map();
+let gameSpeed = 1;
 let currentView = null;
 let viewportX = 0;
 let viewportY = 0;
@@ -229,6 +235,52 @@ function renderMenuScreen() {
             blit(ctx, buffer, imagePalette('START'));
             break;
         }
+        case 'slots': {
+            // Same see-through treatment as the options screen when opened in-game.
+            const fromGame = menu.returnScreen === 'inGameMenu' && pausedFrame !== null;
+            const bg = fromGame ? new Uint8Array(pausedFrame) : drawImageToBuffer('START');
+            // Every word and digit below is a pre-rendered LOSA.TEX sprite: there is
+            // no font rendering on the original save/load screen.
+            const first = menu.slotAction === 'save' ? SLOT_WORDS.save : SLOT_WORDS.load;
+            const gameWord = SLOT_WORDS.game;
+            const headingWidth = first.w + 6 + gameWord.w;
+            const headingX = Math.floor((SCREEN_WIDTH - headingWidth) / 2);
+            drawMenuSprite(bg, first, headingX, 26);
+            drawMenuSprite(bg, gameWord, headingX + first.w + 6, 26);
+            const slots = readSlots();
+            for (let i = 0; i < SLOT_OPTIONS; i++) {
+                const y = 58 + i * 22;
+                if (i === menu.selected) {
+                    // Dark maroon highlight behind the selected row (PKANA.PAL 0x49).
+                    for (let row = 0; row < 14; row++) {
+                        const dest = (y - 2 + row) * SCREEN_WIDTH;
+                        for (let col = 16; col < 280; col++)
+                            bg[dest + col] = 0x49;
+                    }
+                }
+                if (i === SAVE_SLOTS) {
+                    const cancel = SLOT_WORDS.cancel;
+                    drawMenuSprite(bg, cancel, Math.floor((SCREEN_WIDTH - cancel.w) / 2), y);
+                    continue;
+                }
+                const number = losaDigit(i + 1);
+                drawMenuSprite(bg, number, 24, y);
+                const slot = slots[i];
+                if (!slot) {
+                    drawMenuSprite(bg, SLOT_WORDS.emptySlot, 42, y);
+                    continue;
+                }
+                // Occupied rows read "N EPISODE 1 LEVEL M" in the original layout.
+                drawMenuSprite(bg, SLOT_WORDS.episode, 42, y);
+                drawMenuSprite(bg, losaDigit(1), 94, y);
+                drawMenuSprite(bg, SLOT_WORDS.level, 110, y);
+                const levelNumber = levelDefs.get(slot.levelId)?.number ?? i + 1;
+                drawMenuSprite(bg, losaDigit(levelNumber), 147, y);
+            }
+            drawHint(bg, 'left/right: select   enter: ok   esc: back');
+            blit(ctx, bg, fromGame ? undefined : imagePalette('START'));
+            break;
+        }
         default:
             break;
     }
@@ -237,7 +289,7 @@ function updateStatus(extra = '') {
     if (transition) {
         const from = levelDefs.get(transition.fromName)?.title ?? transition.fromName;
         const to = levelDefs.get(transition.nextName)?.title ?? transition.nextName;
-        status.textContent = `${from} -> ${to} - smooth filter fade - sound ${speaker.enabled ? 'on' : 'off'} (F6)`;
+        status.textContent = `${from} -> ${to} - smooth filter fade - speed ${speedLabel(gameSpeed)} - sound ${speaker.enabled ? 'on' : 'off'} (F6)`;
         return;
     }
     if (menu.screen !== 'playing' && menu.screen !== 'message') {
@@ -249,6 +301,7 @@ function updateStatus(extra = '') {
             options: 'Game options',
             help: 'Help - press Esc or any key to return',
             ending: 'Ending',
+            slots: `${menu.slotAction === 'save' ? 'Save' : 'Load'} game - select a slot`,
         };
         status.textContent = `${labels[menu.screen] ?? menu.screen} - sound ${speaker.enabled ? 'on' : 'off'} (F6)`;
         return;
@@ -270,7 +323,7 @@ function updateStatus(extra = '') {
                 `${p.grounded ? ' grounded' : ''}${p.ducking ? ' ducking' : ''}` +
                 `${p.throwing ? ' throwing' : ''}${p.dying ? (p.deathByFire ? ' fire death' : ' dying') : ''}` +
                 ` - score ${p.score ?? 0}, energy ${p.health}, weapon ${p.weapon ?? 'none'} (${weaponState})` +
-                ` - ${game.objects.length} objects - sound ${speaker.enabled ? 'on' : 'off'} (F6)`;
+                ` - ${game.objects.length} objects - speed ${speedLabel(gameSpeed)} - sound ${speaker.enabled ? 'on' : 'off'} (F6)`;
         return;
     }
     status.textContent = `${currentLabel}${extra} - sound ${speaker.enabled ? 'on' : 'off'} (F6)`;
@@ -289,6 +342,33 @@ function context2d() {
     ctx.imageSmoothingEnabled = false;
     return ctx;
 }
+/** Show whole presets as 1.0x/2.0x and fractional ones as 0.75x/1.75x. */
+function speedLabel(value) {
+    return `${value % 1 === 0 ? value.toFixed(1) : String(value)}×`;
+}
+function updateSpeedButtons() {
+    for (const [value, button] of speedButtons) {
+        button.classList.toggle('active', value === gameSpeed);
+    }
+}
+/**
+ * Debug speed: 1.0x matches the DOSBox pace, higher values run more physics
+ * steps per real second (and lower values slow it down). Apply it to the live
+ * game immediately; a level started later picks it up in loadLevel().
+ */
+function setGameSpeed(value) {
+    const next = clampGameSpeed(value);
+    if (next === gameSpeed)
+        return;
+    const previousStep = stepMsForSpeed(gameSpeed);
+    gameSpeed = next;
+    // Keep the fractional step and the sound sequencer in the same phase after
+    // a speed change instead of draining a stale, longer accumulator.
+    soundAccumulator *= stepMsForSpeed(gameSpeed) / previousStep;
+    game?.setSpeed(gameSpeed);
+    updateSpeedButtons();
+    updateStatus();
+}
 function setPlaying(value) {
     playing = value;
     for (const [name, button] of levelButtons) {
@@ -299,7 +379,7 @@ function setPlaying(value) {
     lastFrameTime = performance.now();
     updateStatus();
 }
-function loadLevel(name) {
+function loadLevel(name, saved) {
     const definition = levelDefs.get(name);
     if (!definition)
         throw new Error(`Level not loaded: ${name}`);
@@ -310,17 +390,28 @@ function loadLevel(name) {
         throw new Error('Player sprite sheet not loaded');
     currentLevelName = name;
     // Game clears marker bytes in place, so each play needs a fresh band copy.
-    game = new Game(buildLevel(definition, getBytes(file)), undefined, {
+    // The form is passed to the constructor so its stats/cooldown are correct;
+    // the original save granularity is a whole level, not a pixel position.
+    game = new Game(buildLevel(definition, getBytes(file)), saved?.mode, {
         audio: speaker,
         // Only E1LEV1 band 2 uses the pit-spike strip cycle. Everywhere else tile
         // IDs 4-6 stay on their original static strips or the fire automaton.
         spikeAnimation: definition.id === 'E1LEV1-B2',
     });
+    game.setSpeed(gameSpeed);
+    if (saved) {
+        game.player.score = saved.score;
+        game.player.health = saved.health;
+        game.player.weapon = saved.weapon ?? undefined;
+        game.player.weaponCooldown = 0;
+        game.player.throwing = false;
+    }
     setPlaying(true);
 }
-function startLevel(name) {
+function startLevel(name, saved) {
     transition = null;
-    loadLevel(name);
+    pausedFrame = null;
+    loadLevel(name, saved);
     menu.screen = 'playing';
     playSound(speaker, 'uiBeep');
 }
@@ -633,6 +724,22 @@ async function boot() {
     addDebugButton('Agent', 'Switch to FBI agent mode', setMode('agent'));
     addDebugButton('Buble', 'Switch to buble mode', setMode('buble'));
     addDebugButton('Army', 'Switch to army mode', setMode('army'));
+    // Speed buttons are deliberately not in debugButtons: they stay enabled at
+    // the title screen so the choice also applies to the next level started.
+    debugToolbar?.append(document.createElement('span'));
+    for (const value of SPEED_OPTIONS) {
+        const button = document.createElement('button');
+        button.textContent = speedLabel(value);
+        button.title = value === 1
+            ? 'Match the DOSBox pace (half the old browser speed)'
+            : value === 2
+                ? 'Old browser default pace'
+                : `Run the simulation at ${speedLabel(value)} the DOSBox-matching pace`;
+        button.addEventListener('click', () => setGameSpeed(value));
+        speedButtons.set(value, button);
+        debugToolbar?.append(button);
+    }
+    updateSpeedButtons();
     const buttons = views.map((view, index) => {
         const button = document.createElement('button');
         button.textContent = view.label;
@@ -722,6 +829,60 @@ async function boot() {
         startLevel(LEVEL_DEFINITIONS[0]?.id ?? currentLevelName);
         menu.screen = 'playing';
     }
+    function openSlots(action, returnScreen) {
+        if (action === 'save' && !game) {
+            showMessage(menu, 'nothing to save', returnScreen);
+            renderMenuScreen();
+            updateStatus();
+            return;
+        }
+        menu.slotAction = action;
+        menu.returnScreen = returnScreen;
+        menu.screen = 'slots';
+        menu.selected = 0;
+        updateStatus();
+        renderMenuScreen();
+    }
+    function closeSlots() {
+        const dest = menu.returnScreen;
+        menu.screen = dest;
+        menu.selected = dest === 'inGameMenu' ? (menu.slotAction === 'save' ? 2 : 1) : 1;
+        renderMenuScreen();
+        updateStatus();
+    }
+    function activateSlot() {
+        const index = menu.selected;
+        if (index === SAVE_SLOTS) {
+            closeSlots();
+            return;
+        }
+        if (menu.slotAction === 'save') {
+            if (!game) {
+                showMessage(menu, 'nothing to save', 'inGameMenu');
+            }
+            else {
+                const ok = writeSlot(index, {
+                    levelId: currentLevelName,
+                    score: game.player.score ?? 0,
+                    health: game.player.health,
+                    mode: game.player.mode,
+                    weapon: game.player.weapon ?? null,
+                });
+                showMessage(menu, ok ? `game saved in slot ${index + 1}` : 'could not save game', 'inGameMenu');
+            }
+            renderMenuScreen();
+            updateStatus();
+            return;
+        }
+        const slot = readSlot(index);
+        if (!slot || !levelDefs.has(slot.levelId)) {
+            showMessage(menu, `slot ${index + 1} is empty`, menu.returnScreen);
+            renderMenuScreen();
+            updateStatus();
+            return;
+        }
+        startLevel(slot.levelId, slot);
+    }
     function activateMenuItem() {
         switch (menu.screen) {
             case 'titleMenu': {
@@ -731,7 +892,7 @@ async function boot() {
                 if (item.id === 'start')
                     openEpisodeSelect();
                 else if (item.id === 'load')
-                    showMessage(menu, 'no saved game found', 'titleMenu');
+                    openSlots('load', 'titleMenu');
                 else if (item.id === 'quit')
                     showMessage(menu, 'thanks for playing!\npekka kana web port', 'titleMenu');
                 renderMenuScreen();
@@ -761,14 +922,10 @@ async function boot() {
                     renderMenuScreen();
                 }
                 else if (item.id === 'load') {
-                    showMessage(menu, 'no saved game found', 'inGameMenu');
-                    renderMenuScreen();
-                    updateStatus();
+                    openSlots('load', 'inGameMenu');
                 }
                 else if (item.id === 'save') {
-                    showMessage(menu, 'save not implemented yet', 'inGameMenu');
-                    renderMenuScreen();
-                    updateStatus();
+                    openSlots('save', 'inGameMenu');
                 }
                 else if (item.id === 'options')
                     openOptions('inGameMenu');
@@ -849,6 +1006,29 @@ async function boot() {
                 }
                 renderMenuScreen();
                 updateStatus();
+                return true;
+            }
+            return false;
+        }
+        if (menu.screen === 'slots') {
+            // The original slot selector is a horizontal row driven by Left/Right
+            // (0x11A60 reads arrow keys 0x1a/0x22 and clamps the slot to 1..5).
+            if (input.consume('ArrowLeft') || input.consume('ArrowUp')) {
+                moveSelection(menu, -1, SLOT_OPTIONS);
+                renderMenuScreen();
+                return true;
+            }
+            if (input.consume('ArrowRight') || input.consume('ArrowDown')) {
+                moveSelection(menu, 1, SLOT_OPTIONS);
+                renderMenuScreen();
+                return true;
+            }
+            if (input.consume('Enter') || input.consume('NumpadEnter') || input.consume('Space')) {
+                activateSlot();
+                return true;
+            }
+            if (input.consume('Escape')) {
+                closeSlots();
                 return true;
             }
             return false;
@@ -940,7 +1120,8 @@ async function boot() {
         if (skullFrame !== lastSkullFrame) {
             lastSkullFrame = skullFrame;
             if (menu.screen === 'titleMenu' || menu.screen === 'inGameMenu' ||
-                menu.screen === 'options' || menu.screen === 'episodeSelect') {
+                menu.screen === 'options' || menu.screen === 'episodeSelect' ||
+                menu.screen === 'slots') {
                 renderMenuScreen();
             }
         }
@@ -1067,14 +1248,16 @@ async function boot() {
             renderMenuScreen();
         }
         // The original BIOS-tick loop advances the six-note sequencer independently
-        // of rendering. Use the same 0.9-scaled cadence as the simulation so sound
-        // effects keep their decoded tick durations while a level transition freezes
-        // physics. One tick per accumulated game step also matches the two calls per
-        // 36.4 Hz original frame as closely as the browser timing allows.
+        // of rendering. Use the same cadence as the simulation, including the debug
+        // speed multiplier, so sound effects keep their decoded tick durations while
+        // a level transition freezes physics. One tick per accumulated game step
+        // also matches the two calls per 36.4 Hz original frame as closely as the
+        // browser timing allows.
+        const soundStep = stepMsForSpeed(gameSpeed);
         soundAccumulator += Math.min(deltaMs, 250);
-        while (soundAccumulator >= GAME_STEP_MS) {
+        while (soundAccumulator >= soundStep) {
             speaker.tick();
-            soundAccumulator -= GAME_STEP_MS;
+            soundAccumulator -= soundStep;
         }
         // Ctrl presses are one-shot inputs for the ~36.4 Hz physics loop. A press
         // that arrived in a frame with no step must survive until the next step.

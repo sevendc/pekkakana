@@ -31,6 +31,7 @@ function createMenuState() {
         returnScreen: 'titleMenu',
         message: '',
         messageReturn: 'titleMenu',
+        slotAction: 'load',
     };
 }
 function createOptions() {

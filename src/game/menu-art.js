@@ -31,9 +31,9 @@ const MENU_WORDS = {
     // OPTION.TEX top strip: OPTIONS HELP (two separate pre-rendered headings).
     optionsHead: { sheet: 'OPTION', x: 0, y: 1, w: 106, h: 18 },
     helpHead: { sheet: 'OPTION', x: 106, y: 1, w: 54, h: 18 },
-    // LOSA.TEX bottom strip duplicates the big-font words with CANCEL instead of QUIT.
-    cancel: { sheet: 'LOSA', x: 246, y: 22, w: 54, h: 18 },
-    back: { sheet: 'LOSA', x: 246, y: 22, w: 54, h: 18 },
+    // LOSA.TEX bottom strip: LOAD SAVE GAME CANCEL (no NEW; CANCEL replaces QUIT).
+    cancel: { sheet: 'LOSA', x: 190, y: 22, w: 84, h: 18 },
+    back: { sheet: 'LOSA', x: 190, y: 22, w: 84, h: 18 },
     // EPISODE.DAT's pre-rendered episode-select headings/rows.
     chooseEpisode: { sheet: 'EPISODE', x: 40, y: 2, w: 199, h: 17 },
     factory: { sheet: 'EPISODE', x: 0, y: 40, w: 109, h: 19 },
@@ -41,6 +41,29 @@ const MENU_WORDS = {
     dieDie: { sheet: 'EPISODE', x: 0, y: 80, w: 100, h: 18 },
     whoMe: { sheet: 'EPISODE', x: 0, y: 100, w: 135, h: 17 },
 };
+/**
+ * LOSA.TEX holds every pre-rendered word of the original save/load screen.
+ * Top strip: `LEVEL` + `EPISODE` + `EMPTY SLOT` + the digits 0-9. Bottom strip:
+ * `LOAD` `SAVE` `GAME` `CANCEL` — note LOSA has no NEW and different word
+ * positions from MENU.TEX, so the two strips need separate rectangles.
+ * The slot list is composed entirely from these sprites, not from font glyphs.
+ */
+const SLOT_WORDS = {
+    load: { sheet: 'LOSA', x: 0, y: 22, w: 64, h: 18 },
+    save: { sheet: 'LOSA', x: 64, y: 22, w: 59, h: 18 },
+    game: { sheet: 'LOSA', x: 122, y: 22, w: 68, h: 17 },
+    cancel: { sheet: 'LOSA', x: 190, y: 22, w: 84, h: 17 },
+    level: { sheet: 'LOSA', x: 0, y: 2, w: 33, h: 17 },
+    episode: { sheet: 'LOSA', x: 34, y: 2, w: 48, h: 17 },
+    emptySlot: { sheet: 'LOSA', x: 83, y: 2, w: 68, h: 17 },
+};
+/** The ten big digits at LOSA.TEX top row, x=165..284 (1..9 then 0). */
+const LOSA_DIGIT_X = [273, 165, 178, 190, 201, 213, 225, 237, 249, 261];
+const LOSA_DIGIT_W = [12, 9, 10, 10, 11, 10, 11, 11, 11, 11];
+function losaDigit(digit) {
+    const value = ((Math.trunc(digit) % 10) + 10) % 10;
+    return { sheet: 'LOSA', x: LOSA_DIGIT_X[value], y: 5, w: LOSA_DIGIT_W[value], h: 14 };
+}
 /**
  * The five original timing-mode graphics: DEEP TIMER, TICKER, NO TIMER,
  * FLOOD 1 and FLOOD 2, stored as consecutive 20x20 cells in OPTION.TEX.

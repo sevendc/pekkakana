@@ -1,9 +1,11 @@
 /**
  * Binary physics runs at ~36.41 Hz, but the browser build applies a 0.9 feel
- * scale, so Game.update steps every ~30.51 ms. See PHYSICS_SPEED_SCALE in
- * physics.ts.
+ * scale, so the baseline step is ~30.51 ms. Debug 2.0x uses that baseline;
+ * the default 1.0x is half of it (~61.03 ms, the DOSBox pace). See
+ * GAME_SPEED_BASE in physics.ts. Exported for tests as one step at the
+ * default 1.0x speed (the old GAME_STEP_MS is the 2.0x step).
  */
-const STEP_MS = GAME_STEP_MS;
+const STEP_MS = stepMsForSpeed(1);
 class Game {
     /** Mirrors DS:0x0A21: the EF boss is alive until its life counter hits zero. */
     get bossAlive() {
@@ -14,6 +16,8 @@ class Game {
         this.text = createTextState();
         /** DS:0x0A04: set by an exit marker or the right-edge fallback. */
         this.finished = false;
+        /** Debug speed multiplier: 1 matches DOSBox, 2 is the old browser pace. */
+        this.speed = 1;
         this.accumulator = 0;
         /** 0..359 angle driving the original's small-object sine bob. */
         this.objectAngle = 0;
@@ -45,9 +49,31 @@ class Game {
             showLevelStartText(this.text, options.levelName, showAuch);
         }
     }
+    /** Real milliseconds between physics steps at the current debug speed. */
+    get stepMs() {
+        return stepMsForSpeed(this.speed);
+    }
+    /** Current debug speed multiplier (1 = DOSBox-matching pace). */
+    get gameSpeed() {
+        return this.speed;
+    }
+    /**
+     * Change the simulation rate without losing the partial step already
+     * accumulated: rescale the remainder by the new step length so a speed click
+     * never adds or skips a physics step at the transition.
+     */
+    setSpeed(speed) {
+        const next = clampGameSpeed(speed);
+        if (next === this.speed)
+            return;
+        const previousStep = this.stepMs;
+        this.speed = next;
+        this.accumulator *= this.stepMs / previousStep;
+    }
     update(deltaMs, input) {
+        const step = this.stepMs;
         this.accumulator += Math.min(deltaMs, 250);
-        while (this.accumulator >= STEP_MS) {
+        while (this.accumulator >= step) {
             // 0x105A4 advances DS:0x9D6 after each frame's draw. In the browser the
             // draw follows update(), so advance at step entry: a message shown this
             // step is rendered once at its original starting tick before aging.
@@ -172,7 +198,7 @@ class Game {
                 playSound(this.audio, 'weather');
             }
             this.camera = cameraForPlayer(this.player, this.height);
-            this.accumulator -= STEP_MS;
+            this.accumulator -= step;
             // A few shipped bands have no exit marker; reaching the last stretch of
             // tiles still finishes them so every level can use the same transition.
             if (!this.finished &&

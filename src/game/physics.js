@@ -10,6 +10,15 @@
  *   0x0A08           duck flag
  *   0x0A12           jump lock (variable jump height)
  *
+ * There are two distinct mode bytes in the original:
+ *   0x09FE  gameplay mode, written as pickupType+1 by collect() (0x9E53) and
+ *           by level header row 1 (0x34D8). Stats and every weapon branch use
+ *           this byte: 0 default, 1 chainsaw, 2 tebi, 3 turtle, 4 agent, 5 buble.
+ *   0x09FF  sprite-sheet index, written by the loader (0x34F3-0x354B):
+ *           0 DEF, 1 TEBI, 2 TURTLE, 3 AGENT, 4 BUBLE. HUD/rendering use this.
+ * The two are off by one for transformed modes. MODE_NUMBERS below is the
+ * sheet index; MODE_GAMEPLAY_NUMBERS is the byte that indexes the behaviour.
+ *
  * The five probes at the start of that routine are:
  *   below-right, below-left, right, current, right (duplicate probe).
  * The original accessed them through a level pointer biased by (-8, -145)
@@ -45,11 +54,28 @@ const PHYSICS_STEP_MS = 1000 / PHYSICS_HZ;
 /**
  * Browser-only feel tuning: the binary rate felt slightly too fast, so the
  * simulation consumes real time at 90% speed. The recovered constants above
- * stay untouched; Game.update uses GAME_STEP_MS as its accumulator threshold.
+ * stay untouched; GAME_STEP_MS is the threshold used by the tests and is the
+ * baseline the debug speed labels are measured against.
  */
 const PHYSICS_SPEED_SCALE = 0.9;
 const EFFECTIVE_PHYSICS_HZ = PHYSICS_HZ * PHYSICS_SPEED_SCALE;
 const GAME_STEP_MS = PHYSICS_STEP_MS / PHYSICS_SPEED_SCALE;
+/**
+ * Debug speed labels are rebased so 1.0x is half the original browser pace,
+ * which matches the pace of the game in DOSBox. 2.0x restores the old browser
+ * default (GAME_STEP_MS). The recovered binary constants stay untouched.
+ */
+const GAME_SPEED_BASE = 0.5;
+const MIN_GAME_SPEED = 0.25;
+const MAX_GAME_SPEED = 8;
+function clampGameSpeed(speed) {
+    if (!Number.isFinite(speed))
+        return 1;
+    return Math.min(MAX_GAME_SPEED, Math.max(MIN_GAME_SPEED, speed));
+}
+function stepMsForSpeed(speed) {
+    return GAME_STEP_MS / (clampGameSpeed(speed) * GAME_SPEED_BASE);
+}
 const ns_game_physics_TILE_SIZE = 20;
 const ns_game_physics_LEVEL_WIDTH_TILES = 320;
 /** Height of the full decoded .DAT image; each 40-row band is one level. */
@@ -96,20 +122,30 @@ const MAX_HEALTH = 0x4d;
 /** From 0x42AB: the death sprite stops being drawn once 0x09D0 passes 0x5A. */
 const DEATH_OFFSET_MAX = 0x5a;
 /**
- * Table at file offset 0xA165, selected by the byte at 0x09FE. The third byte
- * was previously mistaken for health; 0x4E26 copies it into DS:0x09FD when a
- * throw finishes, so it is the per-mode weapon cooldown. Energy lives at
- * DS:0x09FC and starts at 10 (PKANA.EXE 0x3801).
+ * Stats selected by the gameplay mode byte DS:0x09FE. The routine at file
+ * offset 0xA165 is a chain of compares/writes, not a flat table:
+ *   0 -> 4,8,0x1e   1 -> 4,8,0x19   2 -> 5,9,0x05
+ *   3 -> 2,8,0x0f   4 -> 4,8,0x00   5 -> 3,7,0x0a
+ * The third byte was previously mistaken for health; 0x4E26 copies it into
+ * DS:0x09FD when a throw finishes, so it is the per-mode weapon cooldown.
+ * Energy lives at DS:0x09FC and starts at 10 (PKANA.EXE 0x3801).
+ *
+ * The port's `army` mode is not in the original EXE (no mode 6 stats, no army
+ * string); it is a debug-only form that reuses buble's original stats.
  */
 const MODE_STATS = {
     default: { speed: 4, jump: 8, weaponCooldown: 0x1e },
-    tebi: { speed: 4, jump: 8, weaponCooldown: 0x19 },
-    turtle: { speed: 5, jump: 9, weaponCooldown: 0x05 },
-    agent: { speed: 2, jump: 8, weaponCooldown: 0x0f },
-    buble: { speed: 4, jump: 8, weaponCooldown: 0x00 },
+    tebi: { speed: 5, jump: 9, weaponCooldown: 0x05 },
+    turtle: { speed: 2, jump: 8, weaponCooldown: 0x0f },
+    agent: { speed: 4, jump: 8, weaponCooldown: 0x00 },
+    buble: { speed: 3, jump: 7, weaponCooldown: 0x0a },
     army: { speed: 3, jump: 7, weaponCooldown: 0x0a },
 };
-/** DS:0x09FE numbering; collect() writes type+1 at PKANA.EXE 0x9E53. */
+/**
+ * DS:0x09FF sprite-sheet index (0 DEF, 1 TEBI, 2 TURTLE, 3 AGENT, 4 BUBLE),
+ * written by the loader at 0x34F3-0x354B. Use this only for art/HUD slots:
+ * weapon and stats code must use MODE_GAMEPLAY_NUMBERS instead.
+ */
 const ns_game_physics_MODE_NUMBERS = {
     default: 0,
     tebi: 1,
@@ -119,14 +155,33 @@ const ns_game_physics_MODE_NUMBERS = {
     army: 5,
 };
 /**
+ * DS:0x09FE gameplay mode byte. collect() writes type+1 at 0x9E53 and the
+ * level header writes row 1 directly at 0x34D8 (6 means "keep previous").
+ * This is the byte indexed by the stats routine (0xA165) and by every weapon
+ * branch (0x4493, 0x4DC0, 0x4F48, 0x51CE-0x52CE).
+ *
+ * The F8 chainsaw pickup writes 1 in the original and does enable throws;
+ * the port models it as a weapon flag on default mode instead, so `default`
+ * stays 0 here. `army` is port-only and reuses buble's behaviour.
+ */
+const MODE_GAMEPLAY_NUMBERS = {
+    default: 0,
+    tebi: 2,
+    turtle: 3,
+    agent: 4,
+    buble: 5,
+    army: 5,
+};
+/**
  * Browser-port override for the F8 chainsaw in default mode. The original
- * default table value is 30 steps (~0.82 s), which felt too slow once the
- * pickup made mode 0 throw at all. Transformed modes keep their own values.
+ * chainsaw byte (0x09FE = 1) has a 0x19-step cooldown and does throw; the port
+ * shortens it to 8 steps so repeat throws stay responsive. Transformed modes
+ * keep their own table values.
  */
 const CHAINSAW_PICKUP_COOLDOWN = 8;
-/** Original mode gate plus the requested chainsaw-pickup override. */
+/** Original 0x09FE >= 1 gate plus the requested chainsaw-pickup override. */
 function playerCanThrow(player) {
-    return ns_game_physics_MODE_NUMBERS[player.mode] >= 1 || player.weapon !== undefined;
+    return MODE_GAMEPLAY_NUMBERS[player.mode] >= 1 || player.weapon !== undefined;
 }
 function isSolid(tile) {
     // 0xFF is the out-of-bounds wall sentinel returned by getTile().
